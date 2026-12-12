@@ -1,0 +1,6 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="44dp" android:height="44dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <!-- NS2Pro.App/Assets/App.svg -->
+    <path android:fillColor="#E60012" android:pathData="M256,32 H768 Q992,32 992,256 V768 Q992,992 768,992 H256 Q32,992 32,768 V256 Q32,32 256,32 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M 326 320 C 262 305 215 348 192 412 L 141 642 C 126 711 149 756 190 758 C 226 760 249 726 275 688 L 318 626 H 706 L 749 688 C 775 726 798 760 834 758 C 875 756 898 711 883 642 L 832 412 C 809 348 762 305 698 320 Z"/>
+    <path android:fillColor="#E60012" android:pathData="M 304 440 H 340 V 482 H 382 V 518 H 340 V 560 H 304 V 518 H 262 V 482 H 304 Z M462 493 h20 a7 7 0 0 1 0 14 h-20 a7 7 0 0 1 0 -14 Z M542 493 h20 a7 7 0 0 1 0 14 h-20 a7 7 0 0 1 0 -14 Z M652 440 h52 v52 h-52 Z M720 440 h52 v52 h-52 Z M652 508 h52 v52 h-52 Z M720 508 h52 v52 h-52 Z"/>
+</vector>
