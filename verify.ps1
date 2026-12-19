@@ -38,7 +38,7 @@ foreach ($suite in $suites) {
     if ([int]$stats.failures + [int]$stats.errors + [int]$stats.skipped -gt 0) { throw "Check $($stats.name)" }
     $count += [int]$stats.tests
 }
-if ($count -lt 26) { throw 'Missing protocol tests.' }
+if ($count -lt 34) { throw 'Missing protocol tests.' }
 Write-Output "$count JVM tests passed."
 & "$tools\apksigner.bat" verify --verbose --print-certs $apk
 if ($LASTEXITCODE -ne 0) { throw 'APK signature failed.' }
@@ -57,11 +57,22 @@ $info.Split([Environment]::NewLine,[StringSplitOptions]::RemoveEmptyEntries) |
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
-    foreach ($notice in @('NS2ProCon-LICENSE.txt','Shizuku-API-LICENSE.txt')) {
+    foreach ($notice in @('NS2ProCon-LICENSE.txt','Shizuku-API-LICENSE.txt','Rust-NOTICES.txt','Setup-NOTICES.txt')) {
         if (!$zip.GetEntry("assets/$notice")) { throw "No license for $notice" }
     }
+    $setup = $zip.GetEntry('assets/shizuku.apk')
+    if (!$setup) { throw 'Missing Shizuku installer.' }
+    $stream = $setup.Open()
+    try {
+        $setupHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+        if ($setupHash -ne '6E273AB0E991C4E79BC8B1BBB9B9DD739CCAC1A8712A541A214078886B7B790F') {
+            throw 'Shizuku installer hash mismatch.'
+        }
+    } finally { $stream.Dispose() }
     foreach ($abi in @('arm64-v8a','armeabi-v7a','x86','x86_64')) {
-        if (!$zip.GetEntry("lib/$abi/libns2pad.so")) { throw "No uinput helper for $abi" }
+        foreach ($library in @('libns2pad.so','libns2protocol.so','libconscrypt_jni.so','libspake2.so')) {
+            if (!$zip.GetEntry("lib/$abi/$library")) { throw "Missing $library for $abi" }
+        }
     }
 } finally { $zip.Dispose() }
 $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash

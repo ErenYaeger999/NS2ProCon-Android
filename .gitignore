@@ -25,3 +25,4 @@ keystore.properties
 *.idsig
 .DS_Store
 Thumbs.db
+**/target/

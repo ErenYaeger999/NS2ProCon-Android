@@ -23,7 +23,8 @@ class ControllerService : Service() {
     private var note = ""
     private var logs = emptyList<String>()
     private var current: Session? = null
-    private var link: BleLink? = null
+    private var connection: Any? = null
+    private var link: BleSet? = null
     private var server: DsuServer? = null
     private var virtual: VirtualPad? = null
     private var pattern: Pattern? = null
@@ -78,7 +79,9 @@ class ControllerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        job = scope.launch { runService() }
+        val grip = options.grip
+        Panel.live.value = Live(running=true,info="正在准备搜索${grip.title}")
+        job = scope.launch { runService(grip) }
         return START_NOT_STICKY
     }
 
@@ -106,9 +109,11 @@ class ControllerService : Service() {
             silence()
         } }
     }
-    fun toggleVirtual(enable: Boolean) = worker.post {
+    fun toggleVirtual(enable: Boolean, expected: Any) = worker.post {
+        if (connection !== expected) return@post
         virtual?.let {
-            if (enable && current?.frame != null) it.enable() else it.disable()
+            if (!enable) it.disable()
+            else if (current?.frame != null && current?.capturing == null) it.enable()
             silence()
         }
     }
@@ -144,8 +149,9 @@ class ControllerService : Service() {
         }
         lastUi = time
         if (Panel.service !== this) return
-        Panel.live.value = Live(running=true,connected=ble?.isConnected == true,info=note,
+        Panel.live.value = Live(connection=connection,running=true,connected=ble?.isConnected == true,info=note,
             mtu=ble?.mtu,source=s?.source,frame=f,recent=s?.recent,capture=s?.capturing,power=s?.power,
+            leftPower=s?.leftPower,rightPower=s?.rightPower,
             motion=s?.motion,motionStatus=if (s?.motion != null) s.zero.status else ble?.motionInfo ?: "等待连接",
             haptic=ble?.rumbleInfo ?: "等待连接", canRumble=ble?.canRumble == true && f != null && !s.zero.active,
             sticks=ble?.sticks ?: "等待读取", count=s?.count ?: 0,dropped=s?.dropped ?: 0,
@@ -154,28 +160,33 @@ class ControllerService : Service() {
             virtual=v?.status ?: "未开启",ready=v?.ready == true,virtualEnabled=v?.enabled == true,logs=logs)
     }
 
-    private suspend fun runService() {
+    private suspend fun runService(grip: Grip) {
         var end = "已断开连接，所有输出已释放"
-        var address: String? = null
+        var address: Addresses? = null
         var retries = 0
         try {
             while (currentCoroutineContext().isActive) {
                 try {
-                    report(if (address == null) "正在搜索，请长按手柄顶部 SYNC 键" else "正在重连同一手柄，请长按 SYNC（$retries / 3）")
-                    val device = findPad(this,address)
-                    val key = "zero." + device.address
+                    report(when {
+                        address != null -> "正在重连原手柄，请${if (grip == Grip.PAIR) "分别" else ""}长按 SYNC（$retries / 3）"
+                        grip == Grip.PAIR -> "正在搜索，请分别长按左右手柄内侧的 SYNC 键"
+                        else -> "正在搜索，请长按手柄顶部的 SYNC 键"
+                    })
+                    val devices = findPads(this,worker,grip,address,::report)
+                    val key = "zero." + devices.addresses.primary
                     val saved = prefs.getString(key,null)?.split(",")?.mapNotNull { it.toDoubleOrNull() }
                         ?.takeIf { it.size == 3 }?.let { Vec(it[0],it[1],it[2]) }
                     val zero = ZeroPoint(saved) { b ->
                         prefs.edit { putString(key,"${b.x},${b.y},${b.z}") }
                     }
-                    val s = Session(now(),zero) { frame,imu ->
+                    val s = Session(now(),zero,grip) { frame,imu ->
                         if (frame == null) silence()
                         virtual?.offer(frame?.output)
                         server?.offer(frame,imu)
                     }
                     current = s
-                    val ble = BleLink(this,worker,device,s,::report)
+                    connection = Any()
+                    val ble = BleSet(this,worker,devices,s,::report)
                     link = ble
                     virtual = VirtualPad(this,worker) { effect ->
                         if (s === current && s.frame != null && !zero.active) {
@@ -183,18 +194,20 @@ class ControllerService : Service() {
                             feedbackAt = now()
                         }
                     }
-                    report("已发现 Switch 2 Pro，正在连接")
+                    report("已发现${grip.title}，正在连接")
                     rateAt = now()
                     lastCount = 0
                     hz = 0
                     try {
                         runConnection(ble,s) {
-                            address = device.address
+                            address = devices.addresses
                             retries = 0
                         }
                     } finally {
                         withContext(NonCancellable) {
+                            connection = null
                             s.close()
+                            withContext(Dispatchers.Main) { LocalShizuku.cancel() }
                             virtual?.close()
                             virtual = null
                             server?.close()
@@ -230,7 +243,7 @@ class ControllerService : Service() {
         }
     }
 
-    private suspend fun runConnection(ble: BleLink, s: Session, first: () -> Unit): Unit = coroutineScope {
+    private suspend fun runConnection(ble: BleSet, s: Session, first: () -> Unit): Unit = coroutineScope {
         val update = launch {
             while (isActive) {
                 if (!hasRadioAccess()) throw SecurityException()
@@ -243,7 +256,7 @@ class ControllerService : Service() {
         val guard = launch {
             while (isActive) {
                 s.tick(now())
-                if (ble.lost.isCompleted) throw IOException(ble.lost.await())
+                ble.checkLinks()
                 delay(40)
             }
         }
@@ -261,7 +274,7 @@ class ControllerService : Service() {
                 }
                 if (health == Health.LIVE && !live) {
                     live = true
-                    report("按键与摇杆正在接收数据")
+                    report(if (s.paired) "左右手柄已合并，正在接收输入" else "按键与摇杆正在接收数据")
                     if (!initialized) {
                         initialized = true
                         first()
@@ -294,6 +307,7 @@ class ControllerService : Service() {
 
     override fun onDestroy() {
         if (Panel.service === this) {
+            LocalShizuku.cancel()
             Panel.service = null
             if (Panel.live.value.running) Panel.live.value = Live(info="服务已停止，请重新连接")
         }

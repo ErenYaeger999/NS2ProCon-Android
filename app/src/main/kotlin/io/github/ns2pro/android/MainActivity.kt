@@ -1,16 +1,18 @@
 package io.github.ns2pro.android
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import io.github.ns2pro.protocol.GameStep
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.Dialog
 import io.github.ns2pro.protocol.Access
 import io.github.ns2pro.protocol.Layout
 import io.github.ns2pro.protocol.Source
+import io.github.ns2pro.protocol.Grip
 import android.content.Intent
-import androidx.core.net.toUri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -48,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private var access by mutableStateOf(false)
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         access = hasRadioAccess()
-        if (access) connect() else hint = "请在应用权限中允许" + if (Build.VERSION.SDK_INT >= 31) "附近的设备" else "定位"
+        if (access && !Panel.live.value.running) connect() else if (!access) hint = "请在应用权限中允许" + if (Build.VERSION.SDK_INT >= 31) "附近的设备" else "定位"
     }
     private var shizuku by mutableStateOf(Access.MISSING)
     private fun refreshAccess() {
@@ -56,12 +58,15 @@ class MainActivity : ComponentActivity() {
     }
     private val received = Shizuku.OnBinderReceivedListener { runOnUiThread { refreshAccess() } }
     private val lost = Shizuku.OnBinderDeadListener { runOnUiThread { refreshAccess() } }
+    private val gameSetup = GameSetup(this,::refreshAccess) { hint = it }
     private val grant = Shizuku.OnRequestPermissionResultListener { code, result ->
-        if (code == 12) runOnUiThread {
-            refreshAccess()
-            hint = if (result == 0) "" else "未授权。仍可在本机测试或使用模拟器 DSU。"
-        }
+        if (code == 12) runOnUiThread { gameSetup.onGrant(result) }
     }
+    private val enableBluetooth = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == RESULT_OK && !Panel.live.value.running) connect()
+        else if (it.resultCode != RESULT_OK) hint = "请打开蓝牙，再点「连接手柄」。"
+    }
+    @android.annotation.SuppressLint("MissingPermission")
     private fun connect() {
         hint = ""
         if (Panel.live.value.running) {
@@ -73,33 +78,15 @@ class MainActivity : ComponentActivity() {
             permissions.launch(requiredPermissions() + extra)
             return
         }
-        try { startForegroundService(Intent(this,ControllerService::class.java)) }
-        catch (_: RuntimeException) { hint = "启动失败，请在前台重试并检查蓝牙权限" }
-    }
-    private fun virtual() {
-        hint = ""
-        val live = Panel.live.value
-        if (live.virtualEnabled) {
-            Panel.service?.toggleVirtual(false)
-            return
-        }
-        val expected = shizuku
-        refreshAccess()
-        if (expected != shizuku) return
         try {
-            when (shizuku) {
-                Access.MISSING -> openGuideLink(DOWNLOAD)
-                Access.STOPPED, Access.MANAGE -> {
-                    val launch = packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
-                    if (launch != null) startActivity(launch) else hint = "请在桌面打开 Shizuku，并检查运行与授权状态。"
-                }
-                Access.REQUEST -> Shizuku.requestPermission(12)
-                Access.GRANTED -> if (live.frame != null && live.capture == null) Panel.service?.toggleVirtual(true)
+            val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+            if (adapter != null && !adapter.isEnabled) {
+                enableBluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                return
             }
-        } catch (_: Exception) {
-            refreshAccess()
-            hint = "未能完成操作。请打开 Shizuku 检查服务与应用授权，再返回这里。"
+            startForegroundService(Intent(this,ControllerService::class.java))
         }
+        catch (_: RuntimeException) { hint = "启动失败，请在前台重试并检查蓝牙权限" }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent) =
@@ -125,8 +112,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val live by Panel.live.collectAsState()
             val options by Panel.options.collectAsState()
-            ControllerApp(live,options,access,hint,::connect,::virtual,shizuku,
-                refresh={ hint = ""; refreshAccess() }) { hint = "" }
+            ControllerApp(live,options,access,hint,::connect,gameSetup::perform,shizuku,
+                pair=gameSetup::pairNow,refresh={ hint = ""; refreshAccess() }) { hint = "" }
         }
     }
     override fun onDestroy() {
@@ -150,7 +137,7 @@ val Round = RoundedCornerShape(16.dp)
 val Small = RoundedCornerShape(6.dp)
 private val tabs = listOf("连接总览","手柄测试","按键映射","设置与诊断")
 val LocalWide = staticCompositionLocalOf { false }
-const val APP_VERSION = "0.3.1"
+const val APP_VERSION = "0.4.0"
 
 @Composable fun Txt(text: String, size: Int, color: Color, modifier: Modifier = Modifier,
                     bold: Boolean = false, center: Boolean = false) {
@@ -293,8 +280,8 @@ const val APP_VERSION = "0.3.1"
 }
 
 @Composable internal fun ControllerApp(live: Live,options: Options,access: Boolean,hint: String,
-                                      connect: ()->Unit, virtual: ()->Unit, shizuku: Access = Access.MISSING,
-                                      refresh: ()->Unit = {}, dismiss: ()->Unit) {
+                                      connect: ()->Unit, virtual: (GameStep)->Unit, shizuku: Access = Access.MISSING,
+                                      pair: ()->Unit = {}, refresh: ()->Unit = {}, dismiss: ()->Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var guide by rememberSaveable { mutableStateOf(false) }
     var startWithMotion by rememberSaveable { mutableStateOf(false) }
@@ -339,11 +326,11 @@ const val APP_VERSION = "0.3.1"
                                 Link("关闭",dismiss)
                             }
                             when (tab) {
-                                0 -> Overview(live,options,access,connect,select,state) { guide = true }
+                                0 -> Overview(live,options,access,connect,virtual,select,state,refresh) { guide = true }
                                 1 -> Tester(live,options,connect,select,startWithMotion)
                                 2 -> Mappings(live,options)
-                                3 -> SettingsPage(live,options,state,select)
-                                GAME -> GamePage(live,state,connect,virtual,select,refresh)
+                                3 -> SettingsPage(live,options,state,select,pair)
+                                GAME -> GameFlow(live,options,state,access,connect,virtual,select,refresh) { guide = true }
                                 DSU -> EmulatorPage(live,options,state,connect,select)
                             }
                         }
@@ -365,15 +352,16 @@ const val APP_VERSION = "0.3.1"
     if (guide) Dialog(onDismissRequest={ guide = false }) {
         PanelBox(Modifier.verticalScroll(rememberScrollState())) {
             Txt("连接指南",18,Ink,bold=true)
-            Txt("1   拔下手柄 USB 线，打开系统蓝牙。",14,Ink)
-            Txt("2   点「连接手柄」，允许扫描和连接。",14,Ink)
-            Txt("3   长按手柄顶部充电口旁的小圆键 SYNC，直到指示灯循环闪烁。",14,Ink)
+            Txt("1   打开系统蓝牙，在连接页选择「${options.grip.title}」。",14,Ink)
+            Txt(if (options.grip == Grip.PAIR) "2   取下左右手柄，分别长按内侧 SL 和 SR 之间的小圆键 SYNC，直到两边指示灯循环闪烁。"
+                else "2   拔下 USB 线，长按顶部充电口旁的小圆键 SYNC，直到指示灯循环闪烁。",14,Ink)
+            Txt("3   点「连接手柄」，允许扫描和连接。",14,Ink)
             Txt("收到有效输入后，打开手柄测试查看按键。应用不会写入主机配对资料。",13,Muted)
             Rule()
             Txt("我该选哪种方式？",16,Ink,bold=true)
-            Txt("本机测试只需蓝牙。要玩支持外接手柄的安卓游戏，请选择「安卓游戏」。",14,Muted)
+            Txt("本机测试只需蓝牙。玩安卓游戏时，首页会显示下一步。",14,Muted)
             Txt(SHIZUKU_DESCRIPTION,14,Ink)
-            Action(if (shizuku == Access.MISSING) "查看 Shizuku 安装步骤" else "设置安卓游戏",
+            Action("继续设置安卓游戏",
                 Modifier.fillMaxWidth(),primary=true) { guide = false; select(GAME) }
             Txt(DSU_DESCRIPTION,14,Ink)
             Action("连接模拟器",Modifier.fillMaxWidth()) { guide = false; select(DSU) }
@@ -398,48 +386,26 @@ const val APP_VERSION = "0.3.1"
     }
 }
 
-@Composable private fun Overview(live: Live,o: Options,access: Boolean,connect: ()->Unit,select: (Int)->Unit,state: io.github.ns2pro.protocol.OutputState,guide: ()->Unit) {
+@Composable private fun Overview(live: Live,o: Options,access: Boolean,connect: ()->Unit,virtual: (GameStep)->Unit,
+                                 select: (Int)->Unit,state: io.github.ns2pro.protocol.OutputState,
+                                 refresh: ()->Unit,guide: ()->Unit) {
     val ctx = LocalContext.current
-    val wide = LocalWide.current
-    val showActions: @Composable ColumnScope.()->Unit = {
-        Txt("Switch 2 Pro Controller",if (wide) 20 else 18,Ink,bold=true)
-        Txt(when {
-            live.frame != null -> outputSummary(state)
-            live.connected -> "蓝牙已连接，正在等待输入。"
-            live.running -> "请保持手柄在平板或手机附近。"
-            else -> "先拔掉 USB 线，点击「连接手柄」。"
-        },15,Ink)
-        Txt(if (!live.running && live.info.startsWith("长按")) "再长按充电口旁的 SYNC 键，直到指示灯循环闪烁。" else live.info,13,Muted)
-        Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-            if (live.frame != null) Action(if (live.ready) "查看游戏手柄" else "设置游戏手柄",primary=true) { select(GAME) }
-            Action(if (live.connected) "断开连接" else if (live.running) "停止搜索" else "连接手柄",
-                primary=!live.connected,click=connect)
-            if (!live.connected) Action("查看 SYNC 位置",click=guide)
-        }
-        if (live.frame != null) Txt("蓝牙 LE · ${if (live.source == Source.FD2) "0x05 / FD2" else "0x09"} · MTU ${live.mtu}",12,Muted)
-    }
-    PanelBox(pad=if (wide) 18 else 16) {
-        if (wide) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp),content=showActions)
-            ControllerFace(live.frame,Modifier.fillMaxWidth(.37f).height(222.dp))
-        } else {
-            ControllerFace(live.frame,Modifier.fillMaxWidth().height(222.dp))
-            showActions()
-        }
-    }
-    if (!access) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Txt(if (Build.VERSION.SDK_INT >= 31) "连接需要「附近的设备」权限，通知权限可选。" else "扫描需要定位权限和定位开关。",13,Muted,Modifier.weight(1f))
-            Link("权限设置") { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,"package:${ctx.packageName}".toUri())) }
-        }
-    }
-    Destinations(live,state,select)
+    GameFlow(live,o,state,access,connect,virtual,select,refresh,guide)
+    Destinations(state,select)
     if (live.connected) Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-        Metric("回报率",if (live.frame == null) "—" else "${live.hz} Hz",Modifier.weight(1f))
-        Metric("累计报告",live.count.toString(),Modifier.weight(1f))
-        val p = live.power
-        Metric(when { live.source == Source.FD2 -> "上次电量"; p?.charging == true -> "充电中"; p?.plugged == true -> "已接电源"; else -> "手柄电量" },
-            p?.let { "${it.percent}%" } ?: "—",Modifier.weight(1f),p?.percent)
+        Metric(if (o.grip == Grip.PAIR) "合并更新率" else "回报率",if (live.frame == null) "—" else "${live.hz} Hz",Modifier.weight(1f))
+        if (o.grip == Grip.PAIR) {
+            val left = live.leftPower
+            val right = live.rightPower
+            Metric("左手柄电量",left?.let { "${it.percent}%" } ?: "—",Modifier.weight(1f),left?.percent)
+            Metric(if (live.source == Source.FD2) "右侧上次电量" else "右手柄电量",
+                right?.let { "${it.percent}%" } ?: "—",Modifier.weight(1f),right?.percent)
+        } else {
+            Metric("累计报告",live.count.toString(),Modifier.weight(1f))
+            val p = live.power
+            Metric(when { live.source == Source.FD2 -> "上次电量"; p?.charging == true -> "充电中"; p?.plugged == true -> "已接电源"; else -> "手柄电量" },
+                p?.let { "${it.percent}%" } ?: "—",Modifier.weight(1f),p?.percent)
+        }
     }
     PanelBox(pad=14,gap=6) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {

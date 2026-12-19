@@ -4,24 +4,11 @@ import kotlin.math.*
 
 const val MANUFACTURER = 0x0553
 const val VID = 0x057e
-const val PID = 0x2069
 internal fun ByteArray.u(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.le(i: Int) = u(i) or (u(i + 1) shl 8)
 internal fun ByteArray.int(i: Int) = le(i) or (le(i + 2) shl 16)
 
-enum class Advert { SYNC, OTHER_HOST, WAKE, UNKNOWN }
-
-fun advertisement(data: ByteArray?): Advert? {
-    if (data == null || data.size < 17 || data.le(0) != 1 || data.u(2) != 3 ||
-        data.le(3) != VID || data.le(5) != PID) return null
-    return when (data.u(9)) {
-        0x81 -> Advert.WAKE
-        0 -> if ((10..15).all { data.u(it) == 0 }) Advert.SYNC else Advert.OTHER_HOST
-        else -> Advert.UNKNOWN
-    }
-}
-
-enum class Source { PRO, FD2 }
+enum class Source(val report: Int) { PRO(9), FD2(5), LEFT(7), RIGHT(8) }
 enum class Layout { LABELS, POSITIONS }
 
 // Ordinals match the Windows stored target IDs. Bits 10 and 11 are free in the
@@ -52,61 +39,25 @@ data class Mapping(
     val deadzone: Int = 6,
     val gl: Target = Target.NONE,
     val gr: Target = Target.NONE
-) {
-    fun apply(raw: Int): Int {
-        val added = (if (raw and 0x80000 != 0) gl.raw else 0) or
-            (if (raw and 0x40000 != 0) gr.raw else 0)
-        // Rebuild the union every frame, so every source has to release.
-        var down = raw or added
-        if (added and 0x900 != 0 && down and 0x900 == 0x900) down = down and 0x900.inv()
-        if (added and 0x600 != 0 && down and 0x600 == 0x600) down = down and 0x600.inv()
-        var keys = 0
-        for (t in Target.entries) if (down and t.raw != 0) keys = keys or t.logical(layout).out
-        return keys
-    }
-}
+)
 
 data class Stick(val x: Double = 0.0, val y: Double = 0.0) {
-    val length get() = hypot(x, y)
-    fun zone(percent: Int): Stick {
-        val d = percent.coerceIn(0, 30) / 100.0
-        val r = length
-        if (r <= d) return Stick()
-        val scale = min(1.0, (r - d) / (1 - d)) / r
-        return Stick(x * scale, y * scale)
-    }
+    val length get() = hypot(x,y)
 }
-
-fun unpack(data: ByteArray, i: Int) = Stick((data.le(i) and 4095).toDouble(), (data.le(i + 1) ushr 4).toDouble())
 
 data class Calibration(
     val center: Stick = Stick(2048.0, 2048.0),
     val max: Stick = Stick(1500.0, 1500.0),
     val min: Stick = max
-) {
-    fun scale(raw: Stick): Stick {
-        val x = raw.x - center.x
-        val y = raw.y - center.y
-        return Stick((x / (if (x >= 0) max.x else min.x)).coerceIn(-1.0, 1.0),
-            (y / (if (y >= 0) max.y else min.y)).coerceIn(-1.0, 1.0))
-    }
-}
+)
 
-enum class CalSlot(val address: Int) {
-    USER_L(0x1fc042), FACTORY_L(0x130a8), USER_R(0x1fc062), FACTORY_R(0x130e8);
-
-    fun read() = byteArrayOf(2, -111, 1, 4, 0, 8, 0, 0, 11, 126, 0, 0,
-        address.toByte(), (address ushr 8).toByte(), (address ushr 16).toByte(), 0)
-
+enum class CalSlot {
+    USER_L, FACTORY_L, USER_R, FACTORY_R;
+    fun read() = Native.command(0,ordinal)
     fun parse(data: ByteArray): Calibration? {
-        if (data.size < 27 || data.le(0) != 0x102 || data.u(3) != 4 ||
-            data.u(8) != 11 || data.int(12) != address) return null
-        val c = unpack(data, 16)
-        val high = unpack(data, 19)
-        val low = unpack(data, 22)
-        if (c.x !in 256.0..3840.0 || c.y !in 256.0..3840.0 ||
-            minOf(high.x, high.y, low.x, low.y) < 128) return null
-        return Calibration(c, high, low)
+        val d = DoubleArray(6)
+        if (!Native.calibration(ordinal,data,d)) return null
+        return Calibration(Stick(d[0],d[1]),Stick(d[2],d[3]),Stick(d[4],d[5]))
     }
 }
 
@@ -122,23 +73,3 @@ data class Pad(val keys: Int = 0, val left: Stick = Stick(), val right: Stick = 
 }
 
 data class Frame(val raw: Int, val left: Stick, val right: Stick, val output: Pad, val power: Power?)
-
-private val fdBits = intArrayOf(2,3,0,1,6,7,9,10,16,18,19,17,22,23,8,11,12,13,24,25,14)
-
-fun decode(source: Source, packet: ByteArray, mapping: Mapping, left: Calibration, right: Calibration,
-           lastPower: Power? = null): Frame? {
-    // Report ID is the characteristic, not the first byte of the notification.
-    val pro = source == Source.PRO
-    val start = if (pro) 5 else 10
-    if (packet.size < start + 6) return null
-    val raw = if (pro) packet.le(2) or ((packet.u(4) and 31) shl 16) else {
-        val fd = packet.int(4)
-        var keys = 0
-        for (i in fdBits.indices) if (fd and (1 shl fdBits[i]) != 0) keys = keys or (1 shl i)
-        keys
-    }
-    val l = left.scale(unpack(packet, start))
-    val r = right.scale(unpack(packet, start + 3))
-    return Frame(raw, l.zone(0), r.zone(0), Pad(mapping.apply(raw), l.zone(mapping.deadzone),
-        r.zone(mapping.deadzone)), if (pro) Power(packet.u(1)) else lastPower)
-}

@@ -25,8 +25,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Opt-in screenshot test. Only dispatch inside our own Presentation on a private display. */
 public final class LayoutCheck extends Instrumentation {
+    private boolean verifyPad, coreOnly, verifyPair, verifyTls, verifyReply;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        verifyReply = arguments != null && "true".equals(arguments.getString("verifyReply"));
+        verifyTls = arguments != null && "true".equals(arguments.getString("verifyTls"));
+        verifyPair = arguments != null && "true".equals(arguments.getString("verifyPair"));
+        verifyPad = arguments != null && "true".equals(arguments.getString("verifyPad"));
+        coreOnly = arguments != null && "true".equals(arguments.getString("coreOnly"));
         start();
     }
 
@@ -34,9 +40,43 @@ public final class LayoutCheck extends Instrumentation {
         Bundle report = new Bundle();
         int result = Activity.RESULT_CANCELED;
         try {
-            inspect("tablet",3040,1904,440,true);
-            inspect("phone",1080,2400,480,false);
-            report.putString("result","Layout snapshots complete");
+            CoreCheck.loopback();
+            report.putString("protocol","Pro + Joy-Con 2, IMU, DSU loopback and release passed");
+            CoreCheck.installer(getTargetContext());
+            report.putString("installer","Shizuku package and signer verified");
+            if (verifyTls) {
+                TlsCheck.verify();
+                report.putString("tls","Android Keystore TLS 1.3 handshake passed");
+            }
+            if (verifyPad || verifyPair || verifyReply) {
+                // Shizuku can deliver its binder only once this app is active on some ROMs.
+                android.content.Intent intent = new android.content.Intent(getTargetContext(),MainActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                Activity main = startActivitySync(intent);
+                try {
+                    if (verifyPad) {
+                        CoreCheck.neutralPad(getTargetContext());
+                        report.putString("shizuku","One neutral virtual pad created, verified and removed");
+                    }
+                    if (verifyReply) {
+                        runOnMainSync(() -> LocalShizuku.INSTANCE.start(main,true,false));
+                        try { CoreCheck.checkRetry(getTargetContext()); }
+                        finally { runOnMainSync(() -> LocalShizuku.INSTANCE.cancel()); }
+                        CoreCheck.checkCancelled(getTargetContext());
+                        report.putString("reply","Invalid input prompted a new one-shot notification, cancellation passed");
+                    }
+                    if (verifyPair) {
+                        runOnMainSync(() -> LocalShizuku.INSTANCE.start(main,true));
+                        CoreCheck.waitForPair(getTargetContext());
+                        report.putString("pair","Device pairing and local TLS connection succeeded");
+                    }
+                } finally { runOnMainSync(main::finish); }
+            }
+            if (!coreOnly) {
+                inspect("tablet",3040,1904,440,true);
+                inspect("phone",1080,2400,480,false);
+                report.putString("result","Layout snapshots complete");
+            }
             result = Activity.RESULT_OK;
         } catch (Throwable e) {
             report.putString("error",android.util.Log.getStackTraceString(e));
@@ -75,26 +115,32 @@ public final class LayoutCheck extends Instrumentation {
                     throw new IllegalStateException("Unexpected size "+root.getWidth()+" x "+root.getHeight());
                 }
                 snapshot(activity,name+"-overview");
-                float unit = dpi / 160f;
-                for (int page = 0; page < 2; page++) {
-                    float x = tablet ? (640+page*280)*unit : width/2f;
-                    float y = tablet ? 374*unit : (579+page*67)*unit;
-                    tap(root,x,y);
-                    snapshot(activity,name+(page==0 ? "-game" : "-dsu"));
-                    if (page==0) {
-                        for (Access scenario : new Access[]{Access.STOPPED,Access.REQUEST,Access.MANAGE,Access.GRANTED}) {
-                            runOnMainSync(() -> ((TestPanel)activity).showAccess(scenario));
-                            snapshot(activity,name+"-"+scenario.name().toLowerCase(java.util.Locale.ROOT));
-                        }
-                        runOnMainSync(() -> ((TestPanel)activity).showAccess(Access.MISSING));
-                    }
-                    tap(root,tablet ? 87*unit : width/8f,tablet ? 164*unit : height-24*unit);
+                runOnMainSync(() -> ((TestPanel)activity).showPair(true));
+                snapshot(activity,name+"-pair");
+                runOnMainSync(() -> ((TestPanel)activity).previewInput(true));
+                snapshot(activity,name+"-pair-live");
+                runOnMainSync(() -> ((TestPanel)activity).showPair(false));
+                snapshot(activity,name+"-game");
+                for (Access scenario : new Access[]{Access.STOPPED,Access.REQUEST,Access.MANAGE,Access.GRANTED}) {
+                    runOnMainSync(() -> ((TestPanel)activity).showAccess(scenario));
+                    snapshot(activity,name+"-"+scenario.name().toLowerCase(java.util.Locale.ROOT));
                 }
+                runOnMainSync(() -> {
+                    ((TestPanel)activity).showAccess(Access.MISSING);
+                    ((TestPanel)activity).previewInput(false);
+                });
+                waitForIdleSync();
+                float unit = dpi / 160f;
                 for (int i = 1; i <= 3; i++) {
                     float x = tablet ? 87*unit : (i+0.5f)*width/4;
                     float y = tablet ? (164+i*50)*unit : height-24*unit;
                     tap(root,x,y);
                     snapshot(activity,name+new String[]{"","-test","-mapping","-settings"}[i]);
+                    if (i <= 2) {
+                        runOnMainSync(() -> ((TestPanel)activity).showPair(true));
+                        snapshot(activity,name+(i==1 ? "-pair-test" : "-pair-mapping"));
+                        runOnMainSync(() -> ((TestPanel)activity).showPair(false));
+                    }
                     if (i==1 && tablet) {
                         tap(root,345*unit,93*unit);
                         snapshot(activity,name+"-haptics");

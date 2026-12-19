@@ -11,7 +11,7 @@ class OutputStateTest {
         assertEquals(GameStep.ENABLE,on.copy(enabled=false).game)
         assertEquals(GameStep.CHECK,on.copy(recognized=false).game)
         for (a in Access.entries.filter { it != Access.GRANTED }) {
-            assertEquals(GameStep.PREPARE,on.copy(access=a).game)
+            assertEquals(2,on.copy(access=a).game.stage)
         }
     }
 
@@ -23,12 +23,25 @@ class OutputStateTest {
         }
     }
 
-    @Test fun setupCanFinishBeforeConnectingAndRevokingDoesNotDisableDsu() {
+    @Test fun connectFirstAndRevokingDoesNotDisableDsu() {
         val offline = on.copy(running=false,input=false,enabled=false,recognized=false)
         val sequence = listOf(Access.MISSING,Access.STOPPED,Access.REQUEST,Access.MANAGE,Access.GRANTED)
-        assertEquals(listOf(GameStep.PREPARE,GameStep.PREPARE,GameStep.PREPARE,GameStep.PREPARE,GameStep.CONNECT),
-            sequence.map { offline.copy(access=it).game })
+        for (a in sequence) {
+            assertEquals(GameStep.CONNECT,offline.copy(access=a).game)
+            assertEquals(GameStep.WAIT_INPUT,offline.copy(access=a,running=true).game)
+            assertEquals(GameStep.RESUME,on.copy(access=a,capturing=true).game)
+        }
         for (a in sequence) assertTrue(on.copy(access=a).sendingDsu)
+    }
+
+    @Test fun followRealPrerequisitesAndSkipCompletedSteps() {
+        val linked = on.copy(enabled=false,recognized=false)
+        assertEquals(listOf(GameStep.INSTALL,GameStep.START,GameStep.AUTHORIZE,GameStep.MANAGE,GameStep.ENABLE),
+            listOf(Access.MISSING,Access.STOPPED,Access.REQUEST,Access.MANAGE,Access.GRANTED)
+                .map { linked.copy(access=it).game })
+        assertEquals(GameStep.WAIT_INPUT,linked.copy(input=false,access=Access.STOPPED).game)
+        assertEquals(GameStep.CHECK,linked.copy(enabled=true).game)
+        assertEquals(GameStep.READY,on.game)
     }
 
     @Test fun dsuRequiresClientButNoShizuku() {

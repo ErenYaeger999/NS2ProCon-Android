@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.core.graphics.PathParser
 import androidx.core.graphics.withSave
 import io.github.ns2pro.protocol.Frame
+import io.github.ns2pro.protocol.Grip
 import io.github.ns2pro.protocol.Stick
 import io.github.ns2pro.protocol.Target
 import io.github.ns2pro.protocol.specials
@@ -24,6 +25,8 @@ private object Shapes {
     private fun parse(data: String) = PathParser.createPathFromPathData(data).apply {
         fillType = Path.FillType.EVEN_ODD
     }
+    val joyBody = parse("M 288 106 Q 306 106 306 125 L 306 866 Q 306 891 282 891 L 194 891 C 74 891 13 803 13 696 L 13 307 C 13 185 86 106 201 106 Z")
+    val joyShoulder = parse("M 26 260 C 25 139 113 74 211 74 L 261 74 Q 286 74 286 108 L 248 140 Z")
     val L = parse("M 146 111 C 167 61 230 28 305 26 C 339 26 360 43 377 61 L 352 101 Z")
     val R = parse("M 599 61 C 616 43 637 26 671 26 C 746 28 809 61 830 111 L 624 101 Z")
     val shell = parse("M 147 101 C 185 63 273 39 381 42 L 594 42 C 702 39 790 63 828 101 C 865 149 883 280 899 398 L 925 534 C 938 607 911 666 865 672 C 823 678 790 639 759 586 L 713 506 C 705 491 691 486 670 486 L 305 486 C 284 486 270 491 262 506 L 216 586 C 185 639 152 678 110 672 C 64 666 37 607 50 534 L 76 398 C 92 280 110 149 147 101 Z")
@@ -43,10 +46,13 @@ private object Shapes {
     val mark2 = parse("M235 45 C252 14 278 0 314 0 C361 0 389 23 389 62 C389 90 372 110 344 133 L303 167 H391 V200 H236 V173 L311 110 C338 87 351 75 351 62 C351 44 337 35 317 35 C298 35 282 46 270 63 Z")
 }
 
-@Composable fun ControllerFace(frame: Frame?, modifier: Modifier) {
+@Composable fun ControllerFace(grip: Grip, frame: Frame?, modifier: Modifier) {
     val renderer = remember { FaceRenderer() }
-    Canvas(modifier.semantics { contentDescription = "Switch 2 Pro 手柄，按键高亮，双摇杆实时移动" }) {
-        drawIntoCanvas { renderer.draw(it.nativeCanvas, size.width, size.height, frame) }
+    Canvas(modifier.semantics { contentDescription = "${grip.title}，按键高亮，双摇杆实时移动" }) {
+        drawIntoCanvas {
+            if (grip == Grip.PAIR) renderer.drawPair(it.nativeCanvas,size.width,size.height,frame)
+            else renderer.draw(it.nativeCanvas,size.width,size.height,frame)
+        }
     }
 }
 
@@ -145,6 +151,55 @@ private class FaceRenderer {
         drawRoundRect(-56f,-24f,56f,24f,12f,12f,fill(if (down) accent else 0xeeeeee))
         drawRoundRect(-56f,-24f,56f,24f,12f,12f,line(0xd2d2d2,2f))
         label(name,0f,0f,28f,if (down) 0xffffff else 0x454545,true)
+    }
+
+    fun drawPair(canvas: NativeCanvas,width: Float,height: Float,frame: Frame?) = canvas.withSave {
+        keys = frame?.raw ?: 0
+        val factor = minOf(width/812f,height/910f)
+        translate((width-812*factor)/2,(height-910*factor)/2)
+        scale(factor,factor)
+        for (right in listOf(false,true)) {
+            val trim = if (right) 0xf38162 else 0x57c9ed
+            val shoulder = if (right) "R" else "L"
+            val trigger = if (right) "ZR" else "ZL"
+            val x = if (right) 648f else 164f
+            at(x,32f) {
+                drawRoundRect(-78f,-28f,78f,28f,17f,17f,fill(if (pressed(trigger)) accent else 0xe6ebed))
+                label(trigger,0f,0f,31f,if (pressed(trigger)) 0xffffff else 0x333d43,true)
+            }
+            withSave {
+                if (right) scale(-1f,1f,406f,0f)
+                drawPath(Shapes.joyShoulder,fill(if (pressed(shoulder)) accent else 0x59646b))
+                drawPath(Shapes.joyShoulder,line(0x1c252c,2f))
+                drawRoundRect(298f,162f,332f,832f,17f,17f,fill(trim))
+                drawRoundRect(312f,207f,334f,346f,10f,10f,fill(0x21282e))
+                drawRoundRect(312f,615f,334f,754f,10f,10f,fill(0x21282e))
+                drawCircle(321f,402f,10f,fill(0x263039))
+                for (i in 0..3) drawCircle(321f,455f+i*29f,6f,
+                    fill(if (frame != null && i == 0) 0xe7ffdc else 0x223039))
+                drawPath(Shapes.joyBody,fill(0x343e45,shade(810,10f,110f,290f,772f,0x41494e,0x1b2227)))
+                drawPath(Shapes.joyBody,line(0x161c20,4f))
+            }
+            label(shoulder,if (right) 602f else 210f,90f,23f,0xf8fafc,true)
+            val sign = if (right) "+" else "−"
+            at(if (right) 567f else 245f,165f) {
+                drawRoundRect(-26f,-7f,26f,7f,3f,3f,fill(if (pressed(sign)) accent else 0xc8d1d6))
+                if (right) drawRoundRect(-7f,-26f,7f,26f,3f,3f,paint)
+            }
+            val sy = if (right) 556f else 313f
+            drawCircle(x,sy,94f,fill(if (pressed(if (right) "RS" else "LS")) accent else trim))
+            stick(if (right) "RS" else "LS",x,sy,85f,if (right) frame?.right else frame?.left)
+            val y = if (right) 313f else 556f
+            roundKey(if (right) "X" else "↑",x,y-78f)
+            roundKey(if (right) "B" else "↓",x,y+78f)
+            roundKey(if (right) "Y" else "←",x-78f,y)
+            roundKey(if (right) "A" else "→",x+78f,y)
+            if (right) {
+                drawCircle(605f,706f,40f,fill(0x6b767e))
+                roundKey("HOME",605f,706f,33f)
+                square("C",605f,804f,26f)
+            } else square("截图",207f,706f,26f)
+        }
     }
 
     fun draw(canvas: NativeCanvas,width: Float,height: Float,frame: Frame?) = canvas.withSave {

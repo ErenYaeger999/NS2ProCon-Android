@@ -1,0 +1,19 @@
+[package]
+name = "ns2-android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+name = "ns2protocol"
+crate-type = ["cdylib"]
+
+[dependencies]
+ns2pro-core = { path = "../NS2ProCore" }
+jni = { version = "0.21.1", default-features = false }
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+strip = "symbols"

@@ -36,7 +36,7 @@ class DsuTest {
         for (i in 0..19) assertFalse(Dsu.valid(ByteArray(i)))
         assertFalse(Dsu.subscription(query(Dsu.DATA,byteArrayOf(1,3,0,0,0,0,0,0))))
         val f = decode(Source.PRO,pro(0x2022),Mapping(),Calibration(),Calibration())
-        val b = Dsu.data(57,7,f,Motion.parse(fd(0),35))
+        val b = Dsu.data(57,7,f,motion(fd(0),35))
         checkResponse(b,Dsu.DATA,100)
         assertEquals(35,b.u(37))
         assertEquals(255,b.u(50))

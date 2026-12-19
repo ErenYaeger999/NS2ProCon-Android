@@ -78,7 +78,7 @@ private fun Stick.label() = "${(x*100).roundToInt()}  /  ${(y*100).roundToInt()}
             }
             Row {
                 Column(Modifier.weight(1f)) {
-                    Txt("回报率",12,Muted)
+                    Txt(if (o.grip == Grip.PAIR) "合并更新率" else "回报率",12,Muted)
                     Txt(if (live.frame == null) "—" else "${live.hz} Hz",21,Ink,bold=true)
                 }
                 Column(Modifier.weight(1f)) {
@@ -106,11 +106,11 @@ private fun Stick.label() = "${(x*100).roundToInt()}  /  ${(y*100).roundToInt()}
     val controller: @Composable (Modifier)->Unit = { modifier ->
         PanelBox(modifier,pad=16,gap=6) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Txt("Switch 2 Pro Controller",if (LocalWide.current) 17 else 15,Ink,Modifier.weight(1f),bold=true)
+                Txt(o.grip.title,if (LocalWide.current) 17 else 15,Ink,Modifier.weight(1f),bold=true)
                 Box(Modifier.size(8.dp).background(Red,CircleShape))
                 Txt("  按下时高亮",12,Muted)
             }
-            ControllerFace(live.frame,Modifier.fillMaxWidth().height(if (LocalWide.current) 340.dp else 288.dp))
+            ControllerFace(o.grip,live.frame,Modifier.fillMaxWidth().height(if (LocalWide.current) 340.dp else 288.dp))
         }
     }
     if (LocalWide.current) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -150,7 +150,7 @@ private fun Stick.label() = "${(x*100).roundToInt()}  /  ${(y*100).roundToInt()}
     when(page) {
         0 -> TestControls(live,o,select)
         1 -> Haptics(live,o.strength)
-        else -> Sensors(live,o.motion)
+        else -> Sensors(live,o.motion,o.grip == Grip.PAIR)
     }
 }
 
@@ -190,11 +190,11 @@ private fun Stick.label() = "${(x*100).roundToInt()}  /  ${(y*100).roundToInt()}
     }
 }
 
-@Composable private fun Sensors(live: Live, enabled: Boolean) {
+@Composable private fun Sensors(live: Live, enabled: Boolean, paired: Boolean) {
     val motion = live.motion
     PanelBox(pad=20,gap=12) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Txt("体感测试",17,Ink,Modifier.weight(1f),bold=true)
+            Txt(if (paired) "右手柄体感测试" else "体感测试",17,Ink,Modifier.weight(1f),bold=true)
             Action("校准体感",enabled=motion != null) { Panel.service?.calibrate() }
         }
         Txt("指示条显示转动速度，手柄静止时应接近零。",13,Muted)
@@ -202,7 +202,7 @@ private fun Stick.label() = "${(x*100).roundToInt()}  /  ${(y*100).roundToInt()}
             verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Txt(when { !enabled -> "六轴未开启"; motion == null && !live.running -> "等待连接"; else -> live.motionStatus },
                 14,Ink,bold=true)
-            Txt(if (enabled) "将手柄平放在桌面，点击校准后静置约 2 秒。校准期间暂停震动，零点保存在本机。"
+            Txt(if (enabled) "将${if (paired) "右手柄" else "手柄"}平放在桌面，点击校准后静置约 2 秒。校准期间暂停震动，零点保存在本机。"
                 else "请先断开手柄，在设置中开启六轴，再重新连接。",13,Muted)
         }
         Axis("俯仰",motion?.gyro?.x)

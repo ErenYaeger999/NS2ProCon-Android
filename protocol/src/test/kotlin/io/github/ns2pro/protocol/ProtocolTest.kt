@@ -15,6 +15,18 @@ fun fd(seq: Int, mask: Int = 0): ByteArray = ByteBuffer.allocate(63).order(LITTL
     .putInt(seq).putInt(mask).position(10).put(hex("000880000880"))
     .putShort(52,4096).putShort(54,20).putShort(56,-10).putShort(58,5).array()
 
+fun decode(source: Source, packet: ByteArray, mapping: Mapping, left: Calibration, right: Calibration,
+           lastPower: Power? = null) = Core(false,null).use { core ->
+    core.configure(left,right,mapping)
+    if (core.ingest(source,packet,1,1,true) != 1) null
+    else core.frame(if (source == Source.PRO) Power(core.values[10].toInt()) else lastPower)
+}
+
+fun Mapping.apply(raw: Int) = decode(Source.PRO,pro(raw),this,Calibration(),Calibration())!!.output.keys
+fun motion(bytes: ByteArray,at: Long) = Core(false,null).use { c ->
+    if (c.ingest(Source.FD2,bytes,at,at,false) == 2) ZeroPoint().sample(c.values,at) else null
+}
+
 class ProtocolTest {
     private val cal = Calibration()
     private fun read(data: ByteArray, src: Source = Source.PRO, map: Mapping = Mapping()) =
@@ -22,21 +34,24 @@ class ProtocolTest {
 
     @Test fun discoveryOnly() {
         val d = hex("0100037E0569200001000000000000000F00000000000000")
-        for (i in 0..16) assertNull(advertisement(d.copyOf(i)))
-        assertEquals(Advert.SYNC, advertisement(d))
+        for (i in 0..16) assertNull(Side.discover(d.copyOf(i)))
+        assertEquals(Side.PRO, Side.discover(d))
         d[10] = 1
-        assertEquals(Advert.OTHER_HOST, advertisement(d))
+        assertNull(Side.discover(d))
         d[9] = 0x81.toByte()
-        assertEquals(Advert.WAKE, advertisement(d))
+        assertNull(Side.discover(d))
         d[5] = 0x66
-        assertNull(advertisement(d))
+        assertNull(Side.discover(d))
+        d[9] = 0
+        d[10] = 0
+        assertEquals(Side.RIGHT,Side.discover(d))
     }
 
     @Test fun recordedWindowsFrame() {
         val d = hex("0310000000D27788BA888230")
-        assertEquals(Stick(2002.0,2183.0), unpack(d,5))
-        assertEquals(Stick(2234.0,2088.0), unpack(d,8))
-        val f = decode(Source.PRO,d,Mapping(),Calibration(unpack(d,5)),Calibration(unpack(d,8)))!!
+        val f = decode(Source.PRO,d,Mapping(),Calibration(Stick(2002.0,2183.0)),Calibration(Stick(2234.0,2088.0)))!!
+        assertEquals(Stick(),f.left)
+        assertEquals(Stick(),f.right)
         assertEquals(Pad(),f.output)
         assertEquals(40,f.power!!.percent)
         for (i in 0..3) {
@@ -52,8 +67,8 @@ class ProtocolTest {
     @Test fun incomplete() {
         for (i in 0..10) assertNull(read(ByteArray(i)))
         for (i in 0..15) assertNull(read(ByteArray(i), Source.FD2))
-        for (i in 0..59) assertNull(Motion.parse(ByteArray(i), 1))
-        assertNull(Motion.parse(ByteArray(63), 1))
+        for (i in 0..59) assertNull(motion(ByteArray(i), 1))
+        assertNull(motion(ByteArray(63), 1))
     }
 
     @Test fun calibrationValidation() {
@@ -70,11 +85,17 @@ class ProtocolTest {
     }
 
     @Test fun radial() {
-        assertEquals(Stick(),Stick(.06,0.0).zone(6))
-        assertEquals(Stick(.2,0.0),Stick(.2,0.0).zone(-1))
-        assertEquals(Stick(),Stick(.29,0.0).zone(50))
-        assertEquals(1.0,Stick(1.0,-1.0).zone(6).length,1e-8)
-        assertEquals(Stick(-1.0,1.0),cal.scale(Stick(0.0,4095.0)))
+        fun withOffset(x: Int,y: Int,zone: Int) = decode(Source.PRO,pro(),Mapping(deadzone=zone),
+            Calibration(Stick(2048.0-x,2048.0-y)),cal)!!
+        assertEquals(Stick(),withOffset(90,0,6).output.left)
+        assertEquals(Stick(.2,0.0),withOffset(300,0,-1).output.left)
+        assertEquals(Stick(),withOffset(435,0,50).output.left)
+        assertEquals(1.0,withOffset(1500,-1500,6).output.left.length,1e-8)
+        assertEquals(Stick(-1.0,0.0),withOffset(-1900,0,0).left)
+        assertEquals(Stick(0.0,1.0),withOffset(0,1900,0).left)
+        val diagonal = withOffset(-1900,1900,0).left
+        assertEquals(-Math.sqrt(.5),diagonal.x,1e-8)
+        assertEquals(Math.sqrt(.5),diagonal.y,1e-8)
     }
 
     @Test fun controlsAndPaddlesBothReports() {
@@ -168,7 +189,7 @@ class ProtocolTest {
         assertEquals(1.4,m.gyro.x,1e-8)
         assertEquals(.35,m.gyro.y,1e-8)
         assertEquals(.7,m.gyro.z,1e-8)
-        assertEquals(Vec(0.0,1.0,0.0),m.accel)
+        assertEquals(0.0,(Vec(0.0,1.0,0.0)-m.accel).length,1e-8)
         s.zero.start(1)
         for (i in 2..205) s.accept(Source.FD2,fd(i),10L*i,10L*i)
         assertFalse(s.zero.active)

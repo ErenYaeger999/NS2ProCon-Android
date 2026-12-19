@@ -150,7 +150,10 @@ private fun Target.longName() = when(this) {
     val m = options.mapping
     fun save(next: Mapping) = Panel.change(ctx,options.copy(mapping=next))
     DisposableEffect(Unit) { onDispose { Panel.service?.capture(null) } }
-    PanelBox {
+    if (options.grip == Grip.PAIR) Card("Joy-Con 2 · 左右合并") {
+        Txt("两只手柄共用一套布局。内侧 SL 输出 L，SR 输出 R。",14,Ink)
+        Txt("切回 Pro 手柄后可继续使用原来的 GL / GR 背键设置。",13,Muted)
+    } else PanelBox {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Txt("背键映射",17,Ink,Modifier.weight(1f),bold=true)
             Action("清空背键",enabled=(m.gl != Target.NONE || m.gr != Target.NONE) && live.capture == null) {
@@ -180,17 +183,20 @@ private fun Target.longName() = when(this) {
         Txt("默认 6%，可调范围 0–30%。提高死区可减少静置漂移。",13,Muted)
     }
     Comparison(live)
-    Action("恢复默认布局、背键和死区",Modifier.fillMaxWidth(),enabled=live.capture==null) { save(Mapping()) }
+    if (options.grip == Grip.PAIR) Action("恢复默认布局和死区",Modifier.fillMaxWidth()) {
+        save(Mapping(gl=m.gl,gr=m.gr))
+    } else Action("恢复默认布局、背键和死区",Modifier.fillMaxWidth(),enabled=live.capture==null) { save(Mapping()) }
 }
 
-@Composable fun SettingsPage(live: Live, o: Options, state: OutputState, select: (Int)->Unit) {
+@Composable fun SettingsPage(live: Live, o: Options, state: OutputState, select: (Int)->Unit, pair: ()->Unit) {
     val ctx = LocalContext.current
     fun save(next: Options) = Panel.change(ctx,next)
     val left: @Composable ColumnScope.() -> Unit = {
         Card("蓝牙与体感") {
             SwitchRow("意外断开后重新搜索",o.retry) { save(o.copy(retry=it)) }
-            Txt("最多重试 3 次。请长按同一只手柄的 SYNC 键，应用会忽略唤醒主机的广播。",13,Muted)
-            SwitchRow("启用六轴",o.motion,!live.running) { save(o.copy(motion=it)) }
+            Txt(if (o.grip == Grip.PAIR) "最多重试 3 次。请分别长按原来两只手柄的 SYNC 键。"
+                else "最多重试 3 次。请长按同一只手柄的 SYNC 键。",13,Muted)
+            SwitchRow(if (o.grip == Grip.PAIR) "启用右手柄六轴" else "启用六轴",o.motion,!live.running) { save(o.copy(motion=it)) }
             Txt(if (live.running) "请先断开连接再更改六轴设置。" else "如需陀螺仪和加速度，请在连接前开启。",13,Muted)
             Txt("震动强度",15,Ink,bold=true)
             Adjust(o.strength,100,5) { save(o.copy(strength=it)) }
@@ -206,12 +212,31 @@ private fun Target.longName() = when(this) {
         Card("安卓游戏") {
             Txt(gameLabel(live,state),15,if (state.game == GameStep.READY) Green else Ink,bold=true)
             Txt(SHIZUKU_DESCRIPTION,14,Muted)
-            Action(if (live.virtualEnabled) "管理游戏手柄" else if (state.access == Access.MISSING) "查看 Shizuku 安装步骤" else "设置游戏手柄",Modifier.fillMaxWidth(),primary=true) { select(GAME) }
+            Action(if (live.virtualEnabled) "管理游戏手柄" else "继续设置安卓游戏",Modifier.fillMaxWidth(),primary=true) { select(GAME) }
             if (live.ready) SystemEcho(live)
+            if (state.access != Access.MISSING) {
+                val setup by LocalShizuku.state.collectAsState()
+                val paired = LocalShizuku.paired(ctx)
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                Rule()
+                Link(if (expanded) "收起无线配对  ⌃" else if (paired) "无线配对 · 已配对  ›" else "无线配对  ›") {
+                    expanded = !expanded
+                }
+                if (expanded || setup.busy) {
+                    Txt(if (paired) "已保存本机配对。服务启动后可以关闭无线调试。系统忘记此设备后才需要重新配对。"
+                        else "可提前配对，方便重启后用连接器启动 Shizuku。配对会授予连接器本机调试权限。",13,Muted)
+                    if (setup.message.isNotEmpty()) Txt(setup.message,13,if (setup.busy) Ink else AccentText)
+                    if (!setup.busy) Txt("在开发者选项里打开无线调试，点「使用配对码配对设备」。保持弹窗打开，下拉通知栏，在 NS2ProCon 通知中输入配对码。",13,Ink)
+                    Action(if (setup.busy) "取消配对" else if (paired) "重新配对"
+                        else if (setup.message.isNotEmpty()) "重发配对通知" else "发送配对通知",Modifier.fillMaxWidth()) {
+                        if (setup.busy) LocalShizuku.cancel() else pair()
+                    }
+                }
+            }
         }
         Card("连接诊断") {
             PairRow("MTU",live.mtu?.toString() ?: "—")
-            PairRow("按键报告",when (live.source) { Source.PRO -> "0x09"; Source.FD2 -> "0x05 / FD2"; else -> "—" })
+            PairRow("按键报告",live.channels(o.grip))
             PairRow("摇杆校准",live.sticks)
             PairRow("有效报告",live.count.toString())
             PairRow("已丢弃",live.dropped.toString())

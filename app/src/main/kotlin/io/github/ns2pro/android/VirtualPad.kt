@@ -93,10 +93,16 @@ class VirtualPad(private val context: Context, private val worker: Handler,
         fun start() {
             Shizuku.addBinderDeadListener(death)
             Shizuku.bindUserService(args,this)
-            worker.postDelayed({ if (!done && remote == null) error("等待 Shizuku 服务超时") },8000)
+            worker.postDelayed({ if (!done && remote == null) error("Shizuku 响应超时，请先打开 Shizuku 再回来重试") },8000)
+        }
+        // UserService death can be delivered after unbind and HandlerThread shutdown.
+        // Serialize enqueue with revocation, then recheck ownership on the worker.
+        @Synchronized private fun postIfActive(action: () -> Unit) {
+            if (done) return
+            worker.post { if (!done && active === this) action() }
         }
         private fun error(reason: String) {
-            worker.post { if (active === this) disable("$reason，基础输入仍可用") }
+            postIfActive { disable("$reason，基础输入仍可用") }
         }
         override fun onServiceDisconnected(name: ComponentName?) = error("授权服务已断开")
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -145,7 +151,7 @@ class VirtualPad(private val context: Context, private val worker: Handler,
                 owns = true
                 rumble = result == 1
                 opened = now()
-                worker.post(::verify)
+                postIfActive(::verify)
                 var frame = Pad()
                 var lastCheck = 0L
                 var lastPost = 0L
@@ -166,13 +172,11 @@ class VirtualPad(private val context: Context, private val worker: Handler,
                     val levels = api.submit(gate.outgoing(frame,at).axes(),clear)
                     if (levels < 0) return error("系统手柄写入失败")
                     if (previous != levels || (levels != 0L && now() - lastPost > 50)) {
-                        if (previous == 0L && levels != 0L) worker.post {
-                            if (active === this && !done) SystemProbe.feedback(previousId)
-                        }
+                        if (previous == 0L && levels != 0L) postIfActive { SystemProbe.feedback(previousId) }
                         previous = levels
                         lastPost = now()
                         val effect = Effect.feedback((levels ushr 16).toInt(),levels.toInt() and 65535)
-                        worker.post { if (active === this && !done && !clearFeedback.get() && gate.available(now())) feedback(effect) }
+                        postIfActive { if (!clearFeedback.get() && gate.available(now())) feedback(effect) }
                     }
                 }
             } catch (_: Exception) { error("系统手柄服务通信中断") }
@@ -180,8 +184,8 @@ class VirtualPad(private val context: Context, private val worker: Handler,
         }
 
         fun finish() {
+            synchronized(this) { done = true }
             gate.revoke()
-            done = true
             runCatching { Shizuku.removeBinderDeadListener(death) }
             runCatching { Shizuku.unbindUserService(args,this,true) }
         }

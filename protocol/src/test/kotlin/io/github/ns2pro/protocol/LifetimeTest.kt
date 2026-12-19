@@ -68,8 +68,14 @@ class LifetimeTest {
     @Test fun interruptedCalibrationKeepsOldBias() {
         val saved = Vec(1.0,2.0,3.0)
         val zero = ZeroPoint(saved) { fail("moving data must not be saved") }
-        zero.start(1)
-        for (i in 1..122) zero.submit(Motion(Vec(16.0),Vec(0.0,1.0),i*100L))
+        Session(1,zero) { _,_ -> }.use { session ->
+            session.select(Source.FD2,1)
+            session.accept(Source.FD2,fd(0),1,1)
+            zero.start(1)
+            assertTrue(zero.active)
+            for (i in 1..122) session.accept(Source.FD2,fd(i).apply { this[55] = 1 },i*100L,i*100L)
+            assertFalse(zero.active)
+        }
         assertEquals(saved,zero.bias)
         assertFalse(zero.active)
         assertNull(ZeroPoint(Vec(Double.NaN)).bias)
